@@ -1,0 +1,35 @@
+# ROS2 generated directories
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# macOS
+.DS_Store
+
+# Virtual environments
+.venv/
+venv/
+ros_env/
+
+# Datasets
+rgbd_dataset_*/
+datasets/
+
+# Generated results
+mapping_results/
+*.ply
+*.pcd
+*.npz
+*.db3
+*.mcap
+
+# Credentials
+.env
+*.pem
+

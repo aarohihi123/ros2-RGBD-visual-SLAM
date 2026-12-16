@@ -1,0 +1,177 @@
+import numpy as np
+import open3d as o3d
+import rclpy
+import message_filters
+
+from rclpy.node import Node
+from sensor_msgs.msg import Image
+from cv_bridge import CvBridge
+
+
+class RGBDVisualOdometry(Node):
+
+    def __init__(self):
+        super().__init__('rgbd_vo_node')
+
+        self.bridge = CvBridge()
+
+        # Original camera intrinsics
+        self.K = o3d.camera.PinholeCameraIntrinsic(
+            640, 480,
+            517.3, 516.5,
+            318.6, 255.3
+        )
+
+        # Original odometry configuration
+        self.option = o3d.pipelines.odometry.OdometryOption()
+
+        self.jacobian = (
+            o3d.pipelines.odometry
+            .RGBDOdometryJacobianFromHybridTerm()
+        )
+
+        # Initialize pose and previous frame
+        self.T_world_camera = np.eye(4)
+        self.previous_rgbd = None
+
+        self.frame_count = 0
+        self.success_count = 0
+        self.failure_count = 0
+
+        # Subscribe to RGB and depth
+        self.rgb_sub = message_filters.Subscriber(
+            self, Image, '/camera/color'
+        )
+
+        self.depth_sub = message_filters.Subscriber(
+            self, Image, '/camera/depth'
+        )
+
+        # Synchronize RGB and depth timestamps
+        self.sync = message_filters.ApproximateTimeSynchronizer(
+            [self.rgb_sub, self.depth_sub],
+            queue_size=30,
+            slop=0.020001
+        )
+
+        self.sync.registerCallback(self.rgbd_callback)
+
+        self.get_logger().info(
+            'RGB-D visual odometry node ready'
+        )
+
+    def create_rgbd(self, rgb_msg, depth_msg):
+
+        color = self.bridge.imgmsg_to_cv2(
+            rgb_msg, desired_encoding='rgb8'
+        )
+
+        depth = self.bridge.imgmsg_to_cv2(
+            depth_msg, desired_encoding='32FC1'
+        )
+
+        color_o3d = o3d.geometry.Image(
+            np.ascontiguousarray(color)
+        )
+
+        depth_o3d = o3d.geometry.Image(
+            np.ascontiguousarray(depth)
+        )
+
+        return o3d.geometry.RGBDImage.create_from_color_and_depth(
+            color_o3d,
+            depth_o3d,
+            depth_scale=1.0,
+            depth_trunc=3.0,
+            convert_rgb_to_intensity=True
+        )
+
+    def rgbd_callback(self, rgb_msg, depth_msg):
+
+        current_rgbd = self.create_rgbd(
+            rgb_msg, depth_msg
+        )
+
+        self.frame_count += 1
+
+        # First frame: initialize
+        if self.previous_rgbd is None:
+
+            self.previous_rgbd = current_rgbd
+
+            self.get_logger().info(
+                'First RGB-D frame received'
+            )
+
+            return
+
+        # Original Open3D odometry algorithm
+        success, trans, info = (
+            o3d.pipelines.odometry.compute_rgbd_odometry(
+                self.previous_rgbd,
+                current_rgbd,
+                self.K,
+                np.eye(4),
+                self.jacobian,
+                self.option
+            )
+        )
+
+        if success:
+
+            self.T_world_camera = (
+                self.T_world_camera @ np.linalg.inv(trans)
+            )
+
+            self.success_count += 1
+
+        else:
+
+            self.failure_count += 1
+
+            self.get_logger().warning(
+                f'Odometry failed at frame {self.frame_count}'
+            )
+
+        self.previous_rgbd = current_rgbd
+
+        if self.frame_count % 50 == 0:
+
+            position = self.T_world_camera[:3, 3]
+
+            self.get_logger().info(
+                f'Frame: {self.frame_count} | '
+                f'Success: {self.success_count} | '
+                f'Failed: {self.failure_count} | '
+                f'Position: {position}'
+            )
+
+
+def main(args=None):
+
+    rclpy.init(args=args)
+    node = RGBDVisualOdometry()
+
+    try:
+        rclpy.spin(node)
+
+    except KeyboardInterrupt:
+        pass
+
+    finally:
+
+        print('\n========== VO REPORT ==========')
+        print('Frames received:', node.frame_count)
+        print('Successful:', node.success_count)
+        print('Failed:', node.failure_count)
+        print('Final camera pose:')
+        print(node.T_world_camera)
+
+        node.destroy_node()
+
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

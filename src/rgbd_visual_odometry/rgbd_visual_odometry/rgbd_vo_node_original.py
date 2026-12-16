@@ -1,0 +1,311 @@
+import numpy as np
+from pathlib import Path as FilePath
+import open3d as o3d
+import rclpy
+import message_filters
+
+from rclpy.node import Node
+from sensor_msgs.msg import Image
+from cv_bridge import CvBridge
+from nav_msgs.msg import Odometry, Path
+from geometry_msgs.msg import PoseStamped, TransformStamped
+from tf2_ros import TransformBroadcaster
+from scipy.spatial.transform import Rotation
+
+
+class RGBDVisualOdometry(Node):
+
+    def __init__(self):
+        super().__init__('rgbd_vo_node')
+
+        self.bridge = CvBridge()
+
+        self.odom_pub = self.create_publisher(
+            Odometry, '/vo/odom', 10
+        )
+
+        self.path_pub = self.create_publisher(
+            Path, '/vo/path', 10
+        )
+
+        self.tf_broadcaster = TransformBroadcaster(self)
+
+        self.path = Path()
+        self.path.header.frame_id = 'odom'
+
+        # Original camera intrinsics
+        self.K = o3d.camera.PinholeCameraIntrinsic(
+            640, 480,
+            517.3, 516.5,
+            318.6, 255.3
+        )
+
+        # Original odometry configuration
+        self.option = o3d.pipelines.odometry.OdometryOption()
+
+        self.jacobian = (
+            o3d.pipelines.odometry
+            .RGBDOdometryJacobianFromHybridTerm()
+        )
+
+        # Initialize pose and previous frame
+        self.T_world_camera = np.eye(4)
+        self.previous_rgbd = None
+
+        self.estimated_poses = []
+        self.relative_transformations = []
+        self.rgb_timestamps = []
+        self.depth_timestamps = []
+        self.success_flags = []
+
+        self.frame_count = 0
+        self.success_count = 0
+        self.failure_count = 0
+
+        # Subscribe to RGB and depth
+        self.rgb_sub = message_filters.Subscriber(
+            self, Image, '/camera/color'
+        )
+
+        self.depth_sub = message_filters.Subscriber(
+            self, Image, '/camera/depth'
+        )
+
+        # Synchronize RGB and depth timestamps
+        self.sync = message_filters.ApproximateTimeSynchronizer(
+            [self.rgb_sub, self.depth_sub],
+            queue_size=30,
+            slop=0.020001
+        )
+
+        self.sync.registerCallback(self.rgbd_callback)
+
+        self.get_logger().info(
+            'RGB-D visual odometry node ready'
+        )
+
+    def save_results(self):
+
+        if len(self.estimated_poses) != 797:
+            print('Incomplete run; results not overwritten')
+            print('Received:', len(self.estimated_poses))
+            return
+
+
+        folder = FilePath.home() / 'ros2_ws' / 'vo_results'
+        folder.mkdir(parents=True, exist_ok=True)
+
+        np.save(
+            folder / 'estimated_poses.npy',
+            np.asarray(self.estimated_poses).reshape(-1, 4, 4)
+        )
+
+        np.save(
+            folder / 'relative_transformations.npy',
+            np.asarray(self.relative_transformations).reshape(-1, 4, 4)
+        )
+
+        np.save(
+            folder / 'rgb_timestamps.npy',
+            np.asarray(self.rgb_timestamps)
+        )
+
+        np.save(
+            folder / 'depth_timestamps.npy',
+            np.asarray(self.depth_timestamps)
+        )
+
+        np.save(
+            folder / 'success_flags.npy',
+            np.asarray(self.success_flags, dtype=bool)
+        )
+
+        print('Results saved to:', folder)
+
+    def publish_pose(self, stamp):
+
+        self.estimated_poses.append(
+            self.T_world_camera.copy()
+        )
+
+        self.rgb_timestamps.append(
+            stamp.sec + stamp.nanosec * 1e-9
+        )
+
+
+        position = self.T_world_camera[:3, 3]
+
+        quaternion = Rotation.from_matrix(
+            self.T_world_camera[:3, :3]
+        ).as_quat()
+
+        # Current camera pose
+        pose = PoseStamped()
+        pose.header.stamp = stamp
+        pose.header.frame_id = 'odom'
+
+        pose.pose.position.x = float(position[0])
+        pose.pose.position.y = float(position[1])
+        pose.pose.position.z = float(position[2])
+
+        pose.pose.orientation.x = float(quaternion[0])
+        pose.pose.orientation.y = float(quaternion[1])
+        pose.pose.orientation.z = float(quaternion[2])
+        pose.pose.orientation.w = float(quaternion[3])
+
+        # Publish odometry
+        odom = Odometry()
+        odom.header = pose.header
+        odom.child_frame_id = 'camera'
+        odom.pose.pose = pose.pose
+
+        self.odom_pub.publish(odom)
+
+        # Publish complete trajectory
+        self.path.header.stamp = stamp
+        self.path.poses.append(pose)
+
+        self.path_pub.publish(self.path)
+
+        # Broadcast camera-to-world transform
+        tf = TransformStamped()
+        tf.header = pose.header
+        tf.child_frame_id = 'camera'
+
+        tf.transform.translation.x = float(position[0])
+        tf.transform.translation.y = float(position[1])
+        tf.transform.translation.z = float(position[2])
+
+        tf.transform.rotation = pose.pose.orientation
+
+        self.tf_broadcaster.sendTransform(tf)
+
+    def create_rgbd(self, rgb_msg, depth_msg):
+
+        color = self.bridge.imgmsg_to_cv2(
+            rgb_msg, desired_encoding='rgb8'
+        )
+
+        depth = self.bridge.imgmsg_to_cv2(
+            depth_msg, desired_encoding='32FC1'
+        )
+
+        color_o3d = o3d.geometry.Image(
+            np.ascontiguousarray(color)
+        )
+
+        depth_o3d = o3d.geometry.Image(
+            np.ascontiguousarray(depth)
+        )
+
+        return o3d.geometry.RGBDImage.create_from_color_and_depth(
+            color_o3d,
+            depth_o3d,
+            depth_scale=1.0,
+            depth_trunc=3.0,
+            convert_rgb_to_intensity=True
+        )
+
+    def rgbd_callback(self, rgb_msg, depth_msg):
+
+        current_rgbd = self.create_rgbd(
+            rgb_msg, depth_msg
+        )
+
+        self.frame_count += 1
+
+        stamp = depth_msg.header.stamp
+
+        self.depth_timestamps.append(
+            stamp.sec + stamp.nanosec * 1e-9
+        )
+
+        # First frame: initialize
+        if self.previous_rgbd is None:
+
+            self.previous_rgbd = current_rgbd
+            self.publish_pose(rgb_msg.header.stamp)
+
+            self.get_logger().info(
+                'First RGB-D frame received'
+            )
+
+            return
+
+        # Original Open3D odometry algorithm
+        success, trans, info = (
+            o3d.pipelines.odometry.compute_rgbd_odometry(
+                self.previous_rgbd,
+                current_rgbd,
+                self.K,
+                np.eye(4),
+                self.jacobian,
+                self.option
+            )
+        )
+
+        self.relative_transformations.append(trans.copy())
+        self.success_flags.append(bool(success))
+
+        if success:
+
+            self.T_world_camera = (
+                self.T_world_camera @ np.linalg.inv(trans)
+            )
+
+            self.success_count += 1
+
+        else:
+
+            self.failure_count += 1
+
+            self.get_logger().warning(
+                f'Odometry failed at frame {self.frame_count}'
+            )
+
+        self.previous_rgbd = current_rgbd
+
+        self.publish_pose(rgb_msg.header.stamp)
+
+        if self.frame_count % 50 == 0:
+
+            position = self.T_world_camera[:3, 3]
+
+            self.get_logger().info(
+                f'Frame: {self.frame_count} | '
+                f'Success: {self.success_count} | '
+                f'Failed: {self.failure_count} | '
+                f'Position: {position}'
+            )
+
+
+def main(args=None):
+
+    rclpy.init(args=args)
+    node = RGBDVisualOdometry()
+
+    try:
+        rclpy.spin(node)
+
+    except KeyboardInterrupt:
+        pass
+
+    finally:
+
+        print('\n========== VO REPORT ==========')
+        print('Frames received:', node.frame_count)
+        print('Successful:', node.success_count)
+        print('Failed:', node.failure_count)
+        print('Final camera pose:')
+        print(node.T_world_camera)
+
+        node.save_results()
+
+        node.destroy_node()
+
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
