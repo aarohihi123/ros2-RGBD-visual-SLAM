@@ -75,7 +75,7 @@ python evaluation/<evaluate_script>.py
 
 ## Results
 
-TODO: add trajectory plots, the ATE table and a point cloud screenshot (put images in a `docs/` folder and link them here).
+
 
 ## Known limitations
 
@@ -87,6 +87,3 @@ TODO: add trajectory plots, the ATE table and a point cloud screenshot (put imag
 
 TUM RGB-D dataset: Sturm et al., *A Benchmark for the Evaluation of RGB-D SLAM Systems*, IROS 2012.
 
-## License
-
-TODO: add a license.
