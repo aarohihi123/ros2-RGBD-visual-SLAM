@@ -33,3 +33,9 @@ mapping_results/
 .env
 *.pem
 
+
+# TSDF generated results
+tsdf_results/
+
+# Temporary source code backups
+*.bak

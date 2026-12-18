@@ -24,4 +24,11 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-scipy</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>rgbd_visual_odometry</exec_depend>
+  <exec_depend>state_estimation</exec_depend>
+  <exec_depend>tum_dataset_publisher</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>rviz2</exec_depend>
 </package>
