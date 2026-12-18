@@ -39,3 +39,6 @@ tsdf_results/
 
 # Temporary source code backups
 *.bak
+
+# Additional temporary backups
+*.save_backup
