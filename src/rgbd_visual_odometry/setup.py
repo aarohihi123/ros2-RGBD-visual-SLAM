@@ -24,7 +24,6 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'rgbd_vo = rgbd_visual_odometry.rgbd_vo_node:main',
             'rgbd_vo_optimized = rgbd_visual_odometry.rgbd_vo_optimized_node:main',
         ],
     },
