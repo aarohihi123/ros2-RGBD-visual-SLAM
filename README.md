@@ -215,13 +215,6 @@ Additional diagnostic plots are available in the `github_plots/` directory.
 - TSDF reconstruction depends on the accuracy of the estimated trajectory.
 - Results are currently limited to a single benchmark sequence.
 
-## Future Work
-
-- Incorporate gyroscope measurements using a suitable visual-inertial dataset.
-- Investigate statistically consistent visual-inertial estimation.
-- Explore alternative visual-inertial fusion architectures.
-- Incorporate loop closure and global trajectory optimization.
-- Evaluate the pipeline across multiple datasets and motion conditions.
 
 ## Acknowledgements
 
